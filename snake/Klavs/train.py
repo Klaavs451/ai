@@ -13,7 +13,7 @@ ALPHA = 0.25
 GAMMA = 0.97
 EPSILON_START = 1.0
 EPSILON_END = 0.02
-EPISODES = 100000
+EPISODES = 300000
 MAPS = ("karte_1", "karte_2", "karte_3", "karte_klavs")
 SEED = 42
 
@@ -42,11 +42,33 @@ def features(view):
         and 0 <= head_r + dr < view.height
         and 0 <= head_c + dc < view.width
     )
-    return danger + heading + food + (distance, length_bucket, tail_distance, free_adjacent)
+    head = view.snake[0]
+    blocked = set(view.walls) | set(view.snake[:-1])
+    stack = [head]
+    reachable = set()
+    while stack:
+        row, column = stack.pop()
+        if (row, column) in reachable or (row, column) in blocked:
+            continue
+        if not (0 <= row < view.height and 0 <= column < view.width):
+            continue
+        reachable.add((row, column))
+        stack.extend(((row - 1, column), (row + 1, column),
+                      (row, column - 1), (row, column + 1)))
+    free_ratio = min(9, len(reachable) // max(1, (view.height * view.width // 10)))
+    return danger + heading + food + (
+        distance,
+        length_bucket,
+        tail_distance,
+        free_adjacent,
+        free_ratio,
+    )
 
 
 def shaped_reward(view, next_view, reward, done):
     if done:
+        if reward > 0 and next_view.food is None:
+            return 500.0
         return reward
     if reward > 0:
         return 12.0

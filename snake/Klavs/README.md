@@ -9,6 +9,7 @@ cd snake\Klavs
 python train.py
 python live.py
 python live_four.py
+python live_lab.py
 python ..\tournament.py
 ```
 

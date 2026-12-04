@@ -46,7 +46,27 @@ def features(view):
         and 0 <= head_row + dr < view.height
         and 0 <= head_column + dc < view.width
     )
-    return danger + heading + food + (distance, length_bucket, tail_distance, free_adjacent)
+    head = view.snake[0]
+    blocked = set(view.walls) | set(view.snake[:-1])
+    stack = [head]
+    reachable = set()
+    while stack:
+        row, column = stack.pop()
+        if (row, column) in reachable or (row, column) in blocked:
+            continue
+        if not (0 <= row < view.height and 0 <= column < view.width):
+            continue
+        reachable.add((row, column))
+        stack.extend(((row - 1, column), (row + 1, column),
+                      (row, column - 1), (row, column + 1)))
+    free_ratio = min(9, len(reachable) // max(1, (view.height * view.width // 10)))
+    return danger + heading + food + (
+        distance,
+        length_bucket,
+        tail_distance,
+        free_adjacent,
+        free_ratio,
+    )
 
 
 def act(view):

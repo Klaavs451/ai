@@ -3,6 +3,7 @@ import math
 import random
 import sys
 import tkinter as tk
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -24,6 +25,8 @@ class FourSnakeLive:
         self.rng = random.Random(42)
         self.q_table = {}
         self.epsilon = EPSILON_START
+        self.started_at = time.perf_counter()
+        self.total_steps = 0
         self.states = {}
         self.canvases = {}
         self.labels = {}
@@ -41,6 +44,15 @@ class FourSnakeLive:
             orient="horizontal",
             length=400,
         ).pack(side="left")
+
+        self.chart = tk.Canvas(
+            controls.master,
+            width=760,
+            height=180,
+            bg="#101827",
+            highlightthickness=0,
+        )
+        self.chart.pack(pady=(4, 8))
 
         grid = tk.Frame(self.root)
         grid.pack(padx=12, pady=8)
@@ -62,6 +74,7 @@ class FourSnakeLive:
                 "view": view,
                 "game": 1,
                 "scores": [],
+                "steps": 0,
             }
 
         self.root.after(1, self.update)
@@ -100,12 +113,18 @@ class FourSnakeLive:
     def update_status(self, map_name):
         state = self.states[map_name]
         scores = state["scores"]
+        elapsed = max(0.001, time.perf_counter() - self.started_at)
+        total_games = sum(len(item["scores"]) for item in self.states.values())
+        games_per_second = total_games / elapsed
         state["epsilon"] = self.epsilon
         self.labels[map_name].configure(
             text=(
                 f"{map_name} | spēle {state['game']} | āboli {state['env'].score}\n"
                 f"Vidēji {sum(scores) / len(scores) if scores else 0:.2f} | "
-                f"Labākais {max(scores, default=0)} | epsilon {self.epsilon:.3f}"
+                f"Labākais {max(scores, default=0)} | epsilon {self.epsilon:.3f}\n"
+                f"{games_per_second:.1f} spēles/s | "
+                f"{self.total_steps / elapsed:.0f} gājieni/s | "
+                f"kopā {total_games} spēles"
             )
         )
 
@@ -121,9 +140,94 @@ class FourSnakeLive:
             }
         data["q_states"] = len(self.q_table)
         data["epsilon"] = self.epsilon
+        elapsed = max(0.001, time.perf_counter() - self.started_at)
+        data["games_per_second"] = sum(
+            len(state["scores"]) for state in self.states.values()
+        ) / elapsed
+        data["steps_per_second"] = self.total_steps / elapsed
+        data["total_steps"] = self.total_steps
+        data["elapsed_seconds"] = elapsed
         (self.report_dir / "data.json").write_text(
             json.dumps(data, ensure_ascii=False, indent=2),
             encoding="utf-8",
+        )
+        sections = []
+        for map_name, state in self.states.items():
+            scores = state["scores"]
+            sections.append(
+                f"<div class='card'><h2>{map_name}</h2>"
+                f"<p>Spēles: {len(scores)} | Vidēji: "
+                f"{sum(scores) / len(scores) if scores else 0:.2f} | "
+                f"Labākais: {max(scores, default=0)}</p>"
+                f"<p>Āboli: {scores[-50:]}</p></div>"
+            )
+        html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>Čūskas mācīšanās reporta</title>
+<style>
+body {{ background:#101827; color:#edf3ff; font-family:Arial; padding:24px }}
+.card {{ background:#172238; border-radius:12px; padding:16px; margin:12px 0 }}
+</style></head><body>
+<h1>Čūskas mācīšanās reporta</h1>
+<div class="card">
+<b>Gājieni/s:</b> {data['steps_per_second']:.0f}<br>
+<b>Spēles/s:</b> {data['games_per_second']:.1f}<br>
+<b>Kopā gājieni:</b> {self.total_steps}<br>
+<b>Q stāvokļi:</b> {len(self.q_table)}<br>
+<b>Epsilon:</b> {self.epsilon:.4f}<br>
+<b>Laiks:</b> {elapsed:.1f} sekundes
+</div>
+{''.join(sections)}
+</body></html>"""
+        (self.report_dir / "report.html").write_text(html, encoding="utf-8")
+
+    def draw_chart(self):
+        self.chart.delete("all")
+        width = int(self.chart["width"])
+        height = int(self.chart["height"])
+        colors = {
+            "karte_1": "#55c9a5",
+            "karte_2": "#ffb44a",
+            "karte_3": "#6b8cff",
+            "karte_klavs": "#ff6868",
+        }
+        all_scores = [
+            score
+            for state in self.states.values()
+            for score in state["scores"]
+        ]
+        maximum = max(10, max(all_scores, default=10))
+        legend_x = 10
+        for map_name, state in self.states.items():
+            scores = state["scores"][-100:]
+            if not scores:
+                continue
+            points = []
+            for index, score in enumerate(scores):
+                x = 10 + index * (width - 20) / max(1, len(scores) - 1)
+                y = height - 18 - score * (height - 28) / maximum
+                points.append((x, y))
+            if len(points) > 1:
+                self.chart.create_line(
+                    points,
+                    fill=colors[map_name],
+                    width=2,
+                )
+            self.chart.create_text(
+                legend_x,
+                10,
+                anchor="w",
+                fill=colors[map_name],
+                text=f"{map_name}: {scores[-1]}",
+                font=("Arial", 9, "bold"),
+            )
+            legend_x += 150
+        self.chart.create_text(
+            width - 10,
+            height - 8,
+            anchor="e",
+            fill="#aab7cc",
+            text=f"gājieni/s: {self.total_steps / max(0.001, time.perf_counter() - self.started_at):.0f}",
+            font=("Arial", 9),
         )
 
     def update(self):
@@ -163,6 +267,8 @@ class FourSnakeLive:
                 reward = shaped_reward(previous_view, view, reward, done)
                 target = reward if done else reward + GAMMA * max(next_values)
                 values[action] += ALPHA * (target - values[action])
+                state["steps"] += 1
+                self.total_steps += 1
 
             self.draw(map_name)
             self.update_status(map_name)
@@ -173,6 +279,7 @@ class FourSnakeLive:
         )
         if total_games % 20 == 0:
             self.save_four_report()
+        self.draw_chart()
         self.root.after(max(1, 101 - self.speed.get()), self.update)
 
     def run(self):
