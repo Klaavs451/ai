@@ -52,6 +52,8 @@ def features(view):
 def act(view):
     state = features(view)
     values = _q_table.get(state)
+    safe_actions = [action for action in ACTIONS if not is_deadly(view, next_cell(view, action))]
+    choices = safe_actions or list(ACTIONS)
     if values is None:
-        return 0
-    return max(ACTIONS, key=lambda action: (values[action], -action))
+        return choices[0]
+    return max(choices, key=lambda action: (values[action], -action))

@@ -8,6 +8,7 @@ Q-learning čūskas bāzes implementācija turnīram.
 cd snake\Klavs
 python train.py
 python live.py
+python live_four.py
 python ..\tournament.py
 ```
 

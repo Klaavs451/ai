@@ -13,7 +13,7 @@ ALPHA = 0.25
 GAMMA = 0.97
 EPSILON_START = 1.0
 EPSILON_END = 0.02
-EPISODES = 20000
+EPISODES = 100000
 MAPS = ("karte_1", "karte_2", "karte_3", "karte_klavs")
 SEED = 42
 
@@ -76,10 +76,12 @@ def train(episodes=EPISODES, maps=MAPS, seed=SEED):
             state = features(view)
             values = q_table.setdefault(state, [0.0, 0.0, 0.0])
 
+            safe_actions = [action for action in ACTIONS if not is_deadly(view, next_cell(view, action))]
             if rng.random() < epsilon:
                 action = rng.choice(ACTIONS)
             else:
-                action = max(ACTIONS, key=lambda item: (values[item], -item))
+                choices = safe_actions or list(ACTIONS)
+                action = max(choices, key=lambda item: (values[item], -item))
 
             next_view, reward, done = env.step(action)
             next_state = features(next_view)
