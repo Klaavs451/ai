@@ -589,11 +589,6 @@ svg {{background:#0d0e10;border-radius:8px}}
                             frames = state["episode_frames"][-3000:]
                             self.best_replay_frames = list(frames)
                             self.best_replay_map = state["map_name"]
-                            self.root.after(
-                                1,
-                                lambda m=state["map_name"], f=frames, s=env.score:
-                                self.open_replay(m, f, s),
-                            )
                         if state["games_on_map"] >= 50:
                             new_map = self.rng.choice(MAP_NAMES)
                             state["map_name"] = new_map
