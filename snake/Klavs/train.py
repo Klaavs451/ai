@@ -14,6 +14,7 @@ GAMMA = 0.97
 EPSILON_START = 1.0
 EPSILON_END = 0.02
 EPISODES = 300000
+PARALLEL_ENVS = 256
 MAPS = ("karte_1", "karte_2", "karte_3", "karte_klavs")
 SEED = 42
 
@@ -119,6 +120,55 @@ def train(episodes=EPISODES, maps=MAPS, seed=SEED):
     return q_table
 
 
+def train_parallel(episodes=EPISODES, maps=MAPS, seed=SEED, parallel=PARALLEL_ENVS):
+    rng = random.Random(seed)
+    q_table = {}
+    environments = [
+        SnakeEnv(rng.choice(maps), seed + index)
+        for index in range(parallel)
+    ]
+    views = [env.reset() for env in environments]
+    epsilon = EPSILON_START
+    completed = 0
+
+    while completed < episodes:
+        epsilon = EPSILON_END + (EPSILON_START - EPSILON_END) * (
+            1 - completed / episodes
+        )
+        for index, env in enumerate(environments):
+            view = views[index]
+            state = features(view)
+            values = q_table.setdefault(state, [0.0, 0.0, 0.0])
+            safe_actions = [
+                action
+                for action in ACTIONS
+                if not is_deadly(view, next_cell(view, action))
+            ]
+            if rng.random() < epsilon:
+                action = rng.choice(safe_actions or list(ACTIONS))
+            else:
+                choices = safe_actions or list(ACTIONS)
+                action = max(choices, key=lambda item: (values[item], -item))
+
+            next_view, reward, done = env.step(action)
+            next_state = features(next_view)
+            next_values = q_table.get(next_state, [0.0, 0.0, 0.0])
+            reward = shaped_reward(view, next_view, reward, done)
+            target = reward if done else reward + GAMMA * max(next_values)
+            values[action] += ALPHA * (target - values[action])
+            views[index] = next_view
+
+            if done:
+                completed += 1
+                environments[index] = SnakeEnv(
+                    rng.choice(maps),
+                    seed + 1000 + completed,
+                )
+                views[index] = environments[index].reset()
+
+    return q_table
+
+
 def save_q_table(q_table):
     serializable = {
         ",".join(str(value) for value in state): values
@@ -129,6 +179,12 @@ def save_q_table(q_table):
 
 
 if __name__ == "__main__":
-    table = train()
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--parallel", action="store_true")
+    parser.add_argument("--episodes", type=int, default=EPISODES)
+    args = parser.parse_args()
+    table = train_parallel(episodes=args.episodes) if args.parallel else train(episodes=args.episodes)
     save_q_table(table)
     print(f"Saved {len(table)} state Q table.")
