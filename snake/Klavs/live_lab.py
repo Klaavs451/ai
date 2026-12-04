@@ -40,6 +40,7 @@ EPSILON_END = TRAIN_MODULE.EPSILON_END
 EPSILON_START = TRAIN_MODULE.EPSILON_START
 features = TRAIN_MODULE.features
 shaped_reward = TRAIN_MODULE.shaped_reward
+policy_safe_actions = TRAIN_MODULE.safe_actions
 
 MAP_NAMES = ("karte_1", "karte_2", "karte_3", "karte_klavs")
 MAPS = tuple(
@@ -143,7 +144,7 @@ class LiveLab:
         self.stats = StatRow(inspector, th, ("Spēles", "ε", "Labākais"))
         self.stats.pack(fill="x")
         Line(inspector, th).pack(fill="x")
-        self.stats2 = StatRow(inspector, th, ("Gājieni/s", "Vidējie", "Q stāvokļi"))
+        self.stats2 = StatRow(inspector, th, ("Gājieni/s", "Vidējie", "Q ieraksti"))
         self.stats2.pack(fill="x")
         Line(inspector, th).pack(fill="x")
 
@@ -311,7 +312,7 @@ class LiveLab:
         self.total_steps = 0
         for map_name, _title in MAPS:
             current_map = self.rng.choice(MAP_NAMES)
-            env = SnakeEnv(current_map, 42)
+            env = SnakeEnv(current_map, 100000 + len(self.states))
             self.states[map_name] = {
                 "env": env,
                 "view": env.reset(),
@@ -383,8 +384,13 @@ class LiveLab:
         ]
         games = len(all_scores)
         best = max(all_scores, default=0)
-        recent = all_scores[-50:]
+        recent = [
+            score
+            for state in self.states.values()
+            for score in state["scores"][-50:]
+        ]
         average = sum(recent) / len(recent) if recent else 0
+        q_entries = sum(len(state["q_table"]) for state in self.states.values())
         elapsed = max(0.001, time.perf_counter() - self.started)
 
         self.stats.set(0, str(games))
@@ -392,7 +398,7 @@ class LiveLab:
         self.stats.set(2, str(best))
         self.stats2.set(0, f"{self.total_steps / elapsed:.0f}")
         self.stats2.set(1, f"{average:.1f}".replace(".", ","))
-        self.stats2.set(2, str(len(self.q_table)))
+        self.stats2.set(2, str(q_entries))
         self.status.configure(
             text=(
                 f"{'Mācās' if self.running else 'Pauze'} · "
@@ -441,6 +447,7 @@ class LiveLab:
                 "scores": scores[-1000:],
                 "average": sum(scores) / len(scores) if scores else 0,
                 "best": max(scores, default=0),
+                "map": state["map_name"],
                 "generation": state["generation"],
                 "mistakes": len(state["mistakes"]),
                 "wins": len(state["wins"]),
@@ -457,15 +464,16 @@ class LiveLab:
             ),
             reverse=True,
         )
+        q_entries = sum(len(state["q_table"]) for state in self.states.values())
         data = {
             "total_games": sum(len(state["scores"]) for state in self.states.values()),
             "total_steps": self.total_steps,
             "steps_per_second": self.total_steps / elapsed,
             "q_updates_per_second": self.q_updates / elapsed,
-            "q_states": len(self.q_table),
+            "q_entries": q_entries,
             "epsilon": self.epsilon,
             "elapsed_seconds": elapsed,
-            "best_algorithm": ranked[0] if ranked else None,
+            "best_slot": ranked[0] if ranked else None,
             "maps": map_data,
         }
         self.report_dir.mkdir(exist_ok=True)
@@ -492,7 +500,7 @@ class LiveLab:
                     f'<title>{map_name}</title></polyline>'
                 )
         cards = "".join(
-            f"<div class='card'><h2>{name}</h2>"
+            f"<div class='card'><h2>{name} ({record['map']})</h2>"
             f"<b>Labākais:</b> {record['best']} &nbsp;"
             f"<b>Vidējais:</b> {record['average']:.2f}<br>"
             f"<b>Spēles:</b> {record['games']} &nbsp;"
@@ -510,9 +518,10 @@ svg {{background:#0d0e10;border-radius:8px}}
 </style></head><body>
 <h1>Klava čūska — automātisks mācīšanās reporta</h1>
 <div class="top">
-<b>Labākais avg algoritms:</b> {ranked[0][2] if ranked else "-"} |
+<b>Labākais slots pēdējās 100 spēlēs:</b> {ranked[0][2] if ranked else "-"} |
 <b>Vidējais:</b> {ranked[0][0]:.2f} |
 <b>Labākais rezultāts:</b> {ranked[0][1]} |
+<b>Q ieraksti:</b> {q_entries} |
 <b>Gājieni/s:</b> {data['steps_per_second']:.0f} |
 <b>Q atjauninājumi/s:</b> {data['q_updates_per_second']:.0f}
 </div>
@@ -593,7 +602,7 @@ svg {{background:#0d0e10;border-radius:8px}}
                             new_map = self.rng.choice(MAP_NAMES)
                             state["map_name"] = new_map
                             state["games_on_map"] = 0
-                        env = SnakeEnv(state["map_name"], 42 + state["game"])
+                        env = SnakeEnv(state["map_name"], 100000 + state["game"])
                         state["env"] = env
                         state["view"] = env.reset()
                         state["episode_frames"] = []
@@ -601,11 +610,7 @@ svg {{background:#0d0e10;border-radius:8px}}
                         state_value = features(view)
                         table = state["q_table"]
                         values = table.setdefault(state_value, [0.0, 0.0, 0.0])
-                        safe_actions = [
-                            action
-                            for action in ACTIONS
-                            if not is_deadly(view, next_cell(view, action))
-                        ]
+                        safe_actions = policy_safe_actions(view, state_value)
                         if self.rng.random() < self.epsilon:
                             action = self.rng.choice(safe_actions or list(ACTIONS))
                         else:
@@ -619,6 +624,7 @@ svg {{background:#0d0e10;border-radius:8px}}
                             action = max(choices, key=lambda item: (values[item], -item))
 
                         previous_view = view
+                        attempted_cell = next_cell(previous_view, action)
                         view, reward, done = env.step(action)
                         state["view"] = view
                         state["episode_frames"].append({
@@ -628,10 +634,16 @@ svg {{background:#0d0e10;border-radius:8px}}
                             "snake": list(view.snake),
                             "food": view.food,
                         })
-                        next_state = features(view)
-                        next_values = table.get(next_state, [0.0, 0.0, 0.0])
                         reward = shaped_reward(previous_view, view, reward, done)
-                        target = reward if done else reward + GAMMA * max(next_values)
+                        if done:
+                            target = reward
+                        else:
+                            next_state = features(view)
+                            next_values = table.get(next_state, [0.0, 0.0, 0.0])
+                            next_actions = policy_safe_actions(view, next_state)
+                            target = reward + GAMMA * max(
+                                next_values[item] for item in next_actions
+                            )
                         values[action] += ALPHA * (target - values[action])
                         self.total_steps += 1
                         self.q_updates += 1
@@ -642,10 +654,9 @@ svg {{background:#0d0e10;border-radius:8px}}
                             elif env.hunger > len(env.free):
                                 cause = "riņķošana"
                             else:
-                                next_head = next_cell(view, action)
-                                if next_head in env.walls or not (
-                                    0 <= next_head[0] < env.height
-                                    and 0 <= next_head[1] < env.width
+                                if attempted_cell in env.walls or not (
+                                    0 <= attempted_cell[0] < env.height
+                                    and 0 <= attempted_cell[1] < env.width
                                 ):
                                     cause = "siena"
                                 else:

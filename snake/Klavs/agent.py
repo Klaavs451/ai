@@ -6,7 +6,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-from snake_env import ACTIONS, is_deadly, next_cell
+from snake_env import ACTIONS, View, is_deadly, next_cell
 
 AGENT_NAME = "Klavs"
 Q_TABLE_PATH = HERE / "q_table.json"
@@ -69,11 +69,27 @@ def features(view):
     )
 
 
+def safe_actions(view):
+    legal = [action for action in ACTIONS
+             if not is_deadly(view, next_cell(view, action))]
+    with_continuation = []
+    for action in legal:
+        cell = next_cell(view, action)
+        snake = (cell,) + (view.snake if cell == view.food else view.snake[:-1])
+        direction = (view.direction + (0, 1, -1)[action]) % 4
+        following_view = View(
+            view.height, view.width, view.walls, snake, view.food, direction
+        )
+        if any(not is_deadly(following_view, next_cell(following_view, following))
+               for following in ACTIONS):
+            with_continuation.append(action)
+    return with_continuation or legal or list(ACTIONS)
+
+
 def act(view):
     state = features(view)
     values = _q_table.get(state)
-    safe_actions = [action for action in ACTIONS if not is_deadly(view, next_cell(view, action))]
-    choices = safe_actions or list(ACTIONS)
+    choices = safe_actions(view)
     if values is None:
         return choices[0]
     return max(choices, key=lambda action: (values[action], -action))

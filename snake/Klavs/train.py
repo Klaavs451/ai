@@ -7,7 +7,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-from snake_env import ACTIONS, SnakeEnv, is_deadly, next_cell
+from snake_env import ACTIONS, SnakeEnv, View, is_deadly, next_cell
 
 ALPHA = 0.25
 GAMMA = 0.97
@@ -66,6 +66,23 @@ def features(view):
     )
 
 
+def safe_actions(view):
+    legal = [action for action in ACTIONS
+             if not is_deadly(view, next_cell(view, action))]
+    with_continuation = []
+    for action in legal:
+        cell = next_cell(view, action)
+        snake = (cell,) + (view.snake if cell == view.food else view.snake[:-1])
+        direction = (view.direction + (0, 1, -1)[action]) % 4
+        following_view = View(
+            view.height, view.width, view.walls, snake, view.food, direction
+        )
+        if any(not is_deadly(following_view, next_cell(following_view, following))
+               for following in ACTIONS):
+            with_continuation.append(action)
+    return with_continuation or legal or list(ACTIONS)
+
+
 def shaped_reward(view, next_view, reward, done):
     if done:
         if reward > 0 and next_view.food is None:
@@ -99,18 +116,22 @@ def train(episodes=EPISODES, maps=MAPS, seed=SEED):
             state = features(view)
             values = q_table.setdefault(state, [0.0, 0.0, 0.0])
 
-            safe_actions = [action for action in ACTIONS if not is_deadly(view, next_cell(view, action))]
+            legal_actions = safe_actions(view)
             if rng.random() < epsilon:
-                action = rng.choice(ACTIONS)
+                action = rng.choice(legal_actions)
             else:
-                choices = safe_actions or list(ACTIONS)
-                action = max(choices, key=lambda item: (values[item], -item))
+                action = max(legal_actions, key=lambda item: (values[item], -item))
 
             next_view, reward, done = env.step(action)
             next_state = features(next_view)
-            next_values = q_table.get(next_state, [0.0, 0.0, 0.0])
             reward = shaped_reward(view, next_view, reward, done)
-            target = reward if done else reward + GAMMA * max(next_values)
+            if done:
+                target = reward
+            else:
+                next_values = q_table.get(next_state, [0.0, 0.0, 0.0])
+                target = reward + GAMMA * max(
+                    next_values[action] for action in safe_actions(next_view)
+                )
             values[action] += ALPHA * (target - values[action])
             view = next_view
 
@@ -120,41 +141,52 @@ def train(episodes=EPISODES, maps=MAPS, seed=SEED):
     return q_table
 
 
-def train_parallel(episodes=EPISODES, maps=MAPS, seed=SEED, parallel=PARALLEL_ENVS):
+def train_parallel(
+    episodes=EPISODES,
+    maps=MAPS,
+    seed=SEED,
+    parallel=PARALLEL_ENVS,
+    initial_q_table=None,
+    epsilon_start=EPSILON_START,
+    epsilon_end=EPSILON_END,
+):
     rng = random.Random(seed)
-    q_table = {}
+    q_table = {
+        state: list(values)
+        for state, values in (initial_q_table or {}).items()
+    }
     environments = [
         SnakeEnv(rng.choice(maps), seed + index)
         for index in range(parallel)
     ]
     views = [env.reset() for env in environments]
-    epsilon = EPSILON_START
+    epsilon = epsilon_start
     completed = 0
 
     while completed < episodes:
-        epsilon = EPSILON_END + (EPSILON_START - EPSILON_END) * (
+        epsilon = epsilon_end + (epsilon_start - epsilon_end) * (
             1 - completed / episodes
         )
         for index, env in enumerate(environments):
             view = views[index]
             state = features(view)
             values = q_table.setdefault(state, [0.0, 0.0, 0.0])
-            safe_actions = [
-                action
-                for action in ACTIONS
-                if not is_deadly(view, next_cell(view, action))
-            ]
+            legal_actions = safe_actions(view)
             if rng.random() < epsilon:
-                action = rng.choice(safe_actions or list(ACTIONS))
+                action = rng.choice(legal_actions)
             else:
-                choices = safe_actions or list(ACTIONS)
-                action = max(choices, key=lambda item: (values[item], -item))
+                action = max(legal_actions, key=lambda item: (values[item], -item))
 
             next_view, reward, done = env.step(action)
             next_state = features(next_view)
-            next_values = q_table.get(next_state, [0.0, 0.0, 0.0])
             reward = shaped_reward(view, next_view, reward, done)
-            target = reward if done else reward + GAMMA * max(next_values)
+            if done:
+                target = reward
+            else:
+                next_values = q_table.get(next_state, [0.0, 0.0, 0.0])
+                target = reward + GAMMA * max(
+                    next_values[action] for action in safe_actions(next_view)
+                )
             values[action] += ALPHA * (target - values[action])
             views[index] = next_view
 
@@ -178,13 +210,34 @@ def save_q_table(q_table):
     path.write_text(json.dumps(serializable, indent=2), encoding="utf-8")
 
 
+def load_q_table():
+    path = HERE / "q_table.json"
+    if not path.is_file():
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        serialized = json.load(handle)
+    return {
+        tuple(int(value) for value in key.split(",")): values
+        for key, values in serialized.items()
+    }
+
+
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--parallel", action="store_true")
+    parser.add_argument("--sequential", action="store_true")
+    parser.add_argument("--continue-training", action="store_true")
     parser.add_argument("--episodes", type=int, default=EPISODES)
     args = parser.parse_args()
-    table = train_parallel(episodes=args.episodes) if args.parallel else train(episodes=args.episodes)
+    if not args.sequential or args.continue_training:
+        table = train_parallel(
+            episodes=args.episodes,
+            initial_q_table=load_q_table() if args.continue_training else None,
+            epsilon_start=0.25 if args.continue_training else EPSILON_START,
+            epsilon_end=0.05 if args.continue_training else EPSILON_END,
+        )
+    else:
+        table = train(episodes=args.episodes)
     save_q_table(table)
     print(f"Saved {len(table)} state Q table.")
