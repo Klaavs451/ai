@@ -1,0 +1,110 @@
+import json
+import random
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+
+from snake_env import ACTIONS, SnakeEnv, is_deadly, next_cell
+
+ALPHA = 0.25
+GAMMA = 0.97
+EPSILON_START = 1.0
+EPSILON_END = 0.02
+EPISODES = 20000
+MAPS = ("karte_1", "karte_2", "karte_3", "karte_klavs")
+SEED = 42
+
+
+def features(view):
+    head_row, head_column = view.snake[0]
+    food_row, food_column = view.food or view.snake[0]
+    danger = tuple(int(is_deadly(view, next_cell(view, action))) for action in ACTIONS)
+    heading = tuple(int(view.direction == direction) for direction in range(4))
+    food = (
+        int(food_row < head_row),
+        int(food_column > head_column),
+        int(food_row > head_row),
+        int(food_column < head_column),
+    )
+    distance = min(9, abs(food_row - head_row) + abs(food_column - head_column))
+    length_bucket = min(9, len(view.snake) // 3)
+    head_r, head_c = view.snake[0]
+    tail_r, tail_c = view.snake[-1]
+    tail_distance = min(9, abs(tail_r - head_r) + abs(tail_c - head_c))
+    free_adjacent = sum(
+        1
+        for dr, dc in ((-1, 0), (0, 1), (1, 0), (0, -1))
+        if (head_r + dr, head_c + dc) not in view.walls
+        and (head_r + dr, head_c + dc) not in view.snake
+        and 0 <= head_r + dr < view.height
+        and 0 <= head_c + dc < view.width
+    )
+    return danger + heading + food + (distance, length_bucket, tail_distance, free_adjacent)
+
+
+def shaped_reward(view, next_view, reward, done):
+    if done:
+        return reward
+    if reward > 0:
+        return 12.0
+    if not next_view.food:
+        return reward
+    old_distance = abs(view.snake[0][0] - view.food[0]) + abs(view.snake[0][1] - view.food[1])
+    new_distance = abs(next_view.snake[0][0] - next_view.food[0]) + abs(next_view.snake[0][1] - next_view.food[1])
+    if new_distance < old_distance:
+        return 0.12
+    if new_distance > old_distance:
+        return -0.04
+    return -0.02
+
+
+def train(episodes=EPISODES, maps=MAPS, seed=SEED):
+    rng = random.Random(seed)
+    q_table = {}
+
+    for episode in range(episodes):
+        epsilon = EPSILON_END + (EPSILON_START - EPSILON_END) * (
+            1 - episode / max(1, episodes - 1)
+        )
+        env = SnakeEnv(rng.choice(maps), seed + episode)
+        view = env.reset()
+
+        while True:
+            state = features(view)
+            values = q_table.setdefault(state, [0.0, 0.0, 0.0])
+
+            if rng.random() < epsilon:
+                action = rng.choice(ACTIONS)
+            else:
+                action = max(ACTIONS, key=lambda item: (values[item], -item))
+
+            next_view, reward, done = env.step(action)
+            next_state = features(next_view)
+            next_values = q_table.get(next_state, [0.0, 0.0, 0.0])
+            reward = shaped_reward(view, next_view, reward, done)
+            target = reward if done else reward + GAMMA * max(next_values)
+            values[action] += ALPHA * (target - values[action])
+            view = next_view
+
+            if done:
+                break
+
+    return q_table
+
+
+def save_q_table(q_table):
+    serializable = {
+        ",".join(str(value) for value in state): values
+        for state, values in q_table.items()
+    }
+    path = HERE / "q_table.json"
+    path.write_text(json.dumps(serializable, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    table = train()
+    save_q_table(table)
+    print(f"Saved {len(table)} state Q table.")
